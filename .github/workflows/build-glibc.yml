@@ -69,8 +69,14 @@ jobs:
           # link LLVMSPIRVLib, and libSPIRV-Tools.so is plain-soname).
           git clone --depth 1 --branch v2025.5 \
             https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
-          git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git \
-            spirv-tools/external/spirv-headers
+          # Headers pin from SPIRV-Tools v2025.5 DEPS (spirv_headers_revision);
+          # unpinned main has incompatible grammar vs the tools tables.
+          git init -q spirv-tools/external/spirv-headers
+          git -C spirv-tools/external/spirv-headers remote add origin \
+            https://github.com/KhronosGroup/SPIRV-Headers.git
+          git -C spirv-tools/external/spirv-headers fetch -q --depth 1 origin \
+            b824a462d4256d720bebb40e78b9eb8f78bbb305
+          git -C spirv-tools/external/spirv-headers checkout -q FETCH_HEAD
           cmake -S spirv-tools -B spirv-tools/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr/local -DSPIRV_SKIP_TESTS=ON -DSPIRV_WERROR=OFF \
             -DBUILD_SHARED_LIBS=ON
