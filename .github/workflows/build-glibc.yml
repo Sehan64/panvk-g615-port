@@ -67,7 +67,7 @@ jobs:
           # chosen LLVM version. Neither is packaged for noble arm64, so
           # build both from source (build-time only; the final ICD does not
           # link LLVMSPIRVLib, and libSPIRV-Tools.so is plain-soname).
-          git clone --depth 1 --branch v2024.5 --recurse-submodules \
+          git clone --depth 1 --branch v2025.5 --recurse-submodules \
             --shallow-submodules https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
           cmake -S spirv-tools -B spirv-tools/build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX=/usr/local -DSPIRV_SKIP_TESTS=ON -DSPIRV_WERROR=OFF \
@@ -75,8 +75,8 @@ jobs:
           cmake --build spirv-tools/build -j"$(nproc)"
           sudo cmake --install spirv-tools/build
 
-          git clone --depth 1 --branch llvm_release_18x \
-            https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git spirv-llvm-translator
+          git clone --depth 1 --branch llvm_release_18x --recurse-submodules \
+            --shallow-submodules https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git spirv-llvm-translator
           cmake -S spirv-llvm-translator -B spirv-llvm-translator/build \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
             -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm \
