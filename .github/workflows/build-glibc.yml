@@ -40,7 +40,8 @@ jobs:
           set -eu
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang ninja-build pkg-config python3 python3-pip \
+            clang ninja-build pkg-config python3 python3-pip cmake \
+            llvm-18 llvm-18-dev protobuf-compiler libprotobuf-dev \
             python3-mako python3-packaging python3-yaml \
             libdrm-dev libexpat1-dev zlib1g-dev \
             libwayland-dev libx11-xcb-dev \
@@ -54,6 +55,35 @@ jobs:
           git config --global user.email "ci@localhost"
           git config --global user.name "panvk-port-ci"
           git config --global init.defaultBranch main
+          # Mesa's llvm dep (config-tool) looks for unversioned llvm-config.
+          sudo ln -sf /usr/lib/llvm-18/bin/llvm-config /usr/local/bin/llvm-config
+          llvm-config --version
+
+      - name: Build SPIRV-Tools and SPIRV-LLVM-Translator (CLC requirements)
+        run: |
+          set -eu
+          # Mesa panfrost builds its internal kernels with CLC at build time:
+          # that needs SPIRV-Tools (>=2024.1) and LLVMSPIRVLib at exactly the
+          # chosen LLVM version. Neither is packaged for noble arm64, so
+          # build both from source (build-time only; the final ICD does not
+          # link LLVMSPIRVLib, and libSPIRV-Tools.so is plain-soname).
+          git clone --depth 1 --branch v2024.5 --recurse-submodules \
+            --shallow-submodules https://github.com/KhronosGroup/SPIRV-Tools.git spirv-tools
+          cmake -S spirv-tools -B spirv-tools/build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr/local -DSPIRV_SKIP_TESTS=ON -DSPIRV_WERROR=OFF \
+            -DBUILD_SHARED_LIBS=ON
+          cmake --build spirv-tools/build -j"$(nproc)"
+          sudo cmake --install spirv-tools/build
+
+          git clone --depth 1 --branch llvm_release_18x \
+            https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git spirv-llvm-translator
+          cmake -S spirv-llvm-translator -B spirv-llvm-translator/build \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm \
+            -DBUILD_SHARED_LIBS=ON -DSPIRV_SKIP_TESTS=ON
+          cmake --build spirv-llvm-translator/build -j"$(nproc)"
+          sudo cmake --install spirv-llvm-translator/build
+          sudo ldconfig
 
       - name: Fetch pinned Mesa and prepare deployed-equivalent tree (p0175)
         working-directory: panvk
