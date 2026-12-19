@@ -1,0 +1,113 @@
+name: build-glibc-panvk
+
+# Builds a glibc aarch64 PanVK ICD on an arm64 GitHub runner:
+#   zenithblue-oss/panvk-kbase-android @ cf70e02b (v26.3.1, build 122i)
+#   -> Mesa pin from sources.lock (5a07217f)
+#   -> prepare-rc5-tree.sh (csf-v11 <=233 base + jm-v7-wip 0006..0175 = p0175)
+#   -> port-patches/*.patch (git am, in filename order)   [optional]
+#   -> meson/ninja (clang, native aarch64, same flags as scripts/build-glibc.sh)
+# Artifact: libvulkan_panfrost.so + panfrost_icd.aarch64.json (upload-artifact).
+# Test on device by pointing VK_ICD_FILENAMES at a test ICD that loads the
+# downloaded .so; never overwrite the deployed lib in place first.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: port
+
+      - uses: actions/checkout@v4
+        with:
+          repository: zenithblue-oss/panvk-kbase-android
+          ref: cf70e02b
+          path: panvk
+
+      - name: Install build dependencies
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang ninja-build pkg-config python3 python3-pip \
+            libdrm-dev libexpat1-dev zlib1g-dev \
+            libwayland-dev libx11-xcb-dev \
+            libxcb-dri3-dev libxcb-present-dev libxcb-randr-dev \
+            libxcb-shm-dev libxcb-sync-dev libxcb-xfixes-dev \
+            libxshmfence-dev libspirv-tools-dev spirv-tools \
+            glslang-tools flex bison git
+          sudo pip3 install --break-system-packages 'meson>=1.5' ninja
+          clang --version | head -n 1
+          meson --version
+          git config --global user.email "ci@localhost"
+          git config --global user.name "panvk-port-ci"
+          git config --global init.defaultBranch main
+
+      - name: Fetch pinned Mesa and prepare deployed-equivalent tree (p0175)
+        working-directory: panvk
+        run: |
+          set -eu
+          ./scripts/fetch-mesa.sh
+          ./scripts/prepare-rc5-tree.sh --mesa "$PWD/work/mesa"
+
+      - name: Apply port patches (if any)
+        run: |
+          set -eu
+          shopt -s nullglob
+          patches=(port/patches/*.patch)
+          if [ ${#patches[@]} -eq 0 ]; then
+            echo "No port patches present -- building baseline p0175 equivalent."
+          else
+            for p in "${patches[@]}"; do
+              echo "APPLY $(basename "$p")"
+              git -C panvk/work/mesa am "$PWD/$p"
+            done
+          fi
+          git -C panvk/work/mesa log --oneline -5
+          git -C panvk/work/mesa rev-parse HEAD
+
+      - name: Build glibc aarch64 PanVK (clang, panfrost-only)
+        working-directory: panvk
+        run: |
+          set -eu
+          meson setup build-glibc work/mesa \
+            --native-file meson/linux-aarch64-native.ini \
+            -Dbuildtype=release \
+            -Dplatforms=x11,wayland \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=panfrost \
+            -Dpanfrost-kmds=kbase \
+            -Degl=disabled -Dgles1=disabled -Dgles2=disabled \
+            -Dopengl=false -Dglx=disabled -Dgbm=disabled \
+            -Dzstd=disabled -Dlibunwind=disabled
+          ninja -C build-glibc -j"$(nproc)"
+
+      - name: Stage artifact
+        working-directory: panvk
+        run: |
+          set -eu
+          mkdir -p dist-test
+          SO=$(find build-glibc -name libvulkan_panfrost.so | head -n1)
+          ICD=$(find build-glibc -name 'panfrost_icd.*.json' | head -n1)
+          echo "SO=$SO ICD=$ICD"
+          cp "$SO" dist-test/libvulkan_panfrost.so
+          cp "$ICD" dist-test/panfrost_icd.aarch64.json
+          (cd dist-test && sha256sum libvulkan_panfrost.so panfrost_icd.aarch64.json | tee SHA256SUMS.txt)
+          file dist-test/libvulkan_panfrost.so || true
+          # driverInfo string (git-<tree-head>, p0175, ...) identifies the build
+          strings dist-test/libvulkan_panfrost.so | grep -m1 'Mesa 26.3.0-devel (git-' || true
+          ls -lh dist-test/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: panvk-glibc-aarch64
+          path: panvk/dist-test/
+          if-no-files-found: error
