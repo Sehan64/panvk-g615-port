@@ -83,7 +83,7 @@ jobs:
           cmake --build spirv-tools/build -j"$(nproc)"
           sudo cmake --install spirv-tools/build
 
-          git clone --depth 1 --branch llvm_release_18x --recurse-submodules \
+          git clone --depth 1 --branch llvm_release_180 --recurse-submodules \
             --shallow-submodules https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git spirv-llvm-translator
           if [ ! -d spirv-llvm-translator/external/spirv-headers/include ]; then
             git clone --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git \
