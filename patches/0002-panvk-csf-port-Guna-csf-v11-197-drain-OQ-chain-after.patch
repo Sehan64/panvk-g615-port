@@ -1,0 +1,106 @@
+From 0e30a5cfded5f5aba76315f808be0b6c068af70e Mon Sep 17 00:00:00 2001
+From: dryrun <dryrun@localhost>
+Date: Sat, 19 Dec 2026 13:41:38 +0800
+Subject: [PATCH 2/2] panvk/csf: port Guna csf-v11/197 drain OQ chain after
+ suspend
+
+Port of GunaCharanTeja csf-v11/197-drain-oq-chain-after-suspend.patch
+onto the zenithblue p0175 tree + the 188 port. Adaptations for this tree:
+- oq_chain_pending and all use sites are guarded PAN_ARCH >= 10. Guna
+  built a single-arch (v11) library; this tree builds the universal
+  v6-v14 ICD from the same per-arch template, so JM arches keep their
+  exact deployed behaviour.
+- All three insertion points (CmdBeginRendering resuming flag,
+  issue_fragment_jobs has_oq_chain, CmdEndRendering before the
+  render.fbds/render.oq memsets) are unchanged from upstream.
+
+Original commit message (Guna csf-v11/197, generated-by LLM, tested
+Mali-G615 MC2, kbase UAPI 1.21):
+Occlusion query availability nodes live in a list in the fragment
+subqueue context, shared by every command buffer on the queue. A pass
+only drained it when its own render.oq.chain was set, but CmdEndRendering
+clears render.oq for suspended passes too, so nodes queued in the
+suspended part stayed on the GPU list and were walked later, from another
+command buffer, after their memory was recycled: writes through garbage
+or NULL pointers, GPU faults and resets (one escalated into a kernel
+panic). vkd3d-proton 3.x suspends and resumes passes around predication
+and occlusion queries; RDR1 faulted about a minute in, while vkd3d 2.14
+in Winlator did not trigger it.
+A command-buffer level oq_chain_pending flag, set when a suspended pass
+ends with nodes queued and when a pass begins with RESUMING, makes the
+next fragment job drain the chain.
+---
+ src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c | 21 +++++++++++++++++++++
+ src/panfrost/vulkan/panvk_cmd_draw.h        | 10 ++++++++++
+ 2 files changed, 31 insertions(+)
+
+diff --git a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+index ea5e38f..b6ca81e 100644
+--- a/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
++++ b/src/panfrost/vulkan/csf/panvk_vX_cmd_draw.c
+@@ -6741,6 +6741,14 @@ panvk_per_arch(CmdBeginRendering)(VkCommandBuffer commandBuffer,
+    struct panvk_cmd_graphics_state *state = &cmdbuf->state.gfx;
+    bool resuming = pRenderingInfo->flags & VK_RENDERING_RESUMING_BIT;
+ 
++#if PAN_ARCH >= 10
++   /* Port of GunaCharanTeja csf-v11/197: the suspended part of this pass
++    * may have queued occlusion query availability nodes, possibly from
++    * another command buffer. */
++   if (resuming)
++      state->oq_chain_pending = true;
++#endif
++
+    /* cmd_init_render_state() memsets the FB. A suspended pass may already
+     * have baked sample count and tile size into the descriptors it emitted.
+     */
+@@ -7391,6 +7399,12 @@ issue_fragment_jobs(struct panvk_cmd_buffer *cmdbuf)
+       &cmdbuf->state.cs[PANVK_SUBQUEUE_FRAGMENT].tracing;
+    struct cs_builder *b = panvk_get_cs_builder(cmdbuf, PANVK_SUBQUEUE_FRAGMENT);
+    bool has_oq_chain = cmdbuf->state.gfx.render.oq.chain != 0;
++#if PAN_ARCH >= 10
++   /* Port of GunaCharanTeja csf-v11/197: also drain a chain left behind by
++    * a suspended pass (this pass may add no node of its own). */
++   has_oq_chain |= cmdbuf->state.gfx.oq_chain_pending;
++   cmdbuf->state.gfx.oq_chain_pending = false;
++#endif
+ 
+    /* C4 (115): what these jobs write, for the preload barrier of later
+     * passes. A secondary that continues the primary's pass does not know
+@@ -7865,6 +7879,13 @@ panvk_per_arch(CmdEndRendering)(VkCommandBuffer commandBuffer)
+     */
+    panvk_per_arch(cmd_pstats_flush_pending)(cmdbuf);
+ 
++#if PAN_ARCH >= 10
++   /* Port of GunaCharanTeja csf-v11/197: remember a chain queued by the
++    * suspended part before render.oq is cleared below. */
++   if (suspending && cmdbuf->state.gfx.render.oq.chain)
++      cmdbuf->state.gfx.oq_chain_pending = true;
++#endif
++
+    memset(&cmdbuf->state.gfx.render.fbds, 0,
+           sizeof(cmdbuf->state.gfx.render.fbds));
+    memset(&cmdbuf->state.gfx.render.oq, 0, sizeof(cmdbuf->state.gfx.render.oq));
+diff --git a/src/panfrost/vulkan/panvk_cmd_draw.h b/src/panfrost/vulkan/panvk_cmd_draw.h
+index 5947c04..0441f0a 100644
+--- a/src/panfrost/vulkan/panvk_cmd_draw.h
++++ b/src/panfrost/vulkan/panvk_cmd_draw.h
+@@ -187,6 +187,16 @@ struct panvk_frag_written {
+ 
+ struct panvk_cmd_graphics_state {
+    struct panvk_descriptor_state desc_state;
++
++#if PAN_ARCH >= 10
++   /* Port of GunaCharanTeja csf-v11/197: an occlusion query availability
++    * chain may hold nodes from a suspended render pass: the next fragment
++    * job must drain it even if the resumed pass adds no node of its own
++    * (render.oq.chain is per pass instance).  Guarded to CSF arches: the
++    * universal build also compiles this header for JM arches, whose paths
++    * are unchanged. */
++   bool oq_chain_pending;
++#endif
+ #if PAN_ARCH < 9
+    /* jm-v7 097: the sets changed since the last draw, valid only while
+     * every DESC_STATE dirtying since then came through a set bind or push
+-- 
+2.56.0
+

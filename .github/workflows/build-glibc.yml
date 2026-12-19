@@ -29,8 +29,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: zenithblue-oss/panvk-kbase-android
-          ref: cf70e02b
           path: panvk
+          fetch-depth: 0
+
+      - name: Pin zenithblue tree to v26.3.1 (cf70e02b)
+        run: git -C panvk checkout cf70e02b918e1864cbcd746a7fefa57b96c673ce
 
       - name: Install build dependencies
         run: |
